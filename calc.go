@@ -1,5 +1,7 @@
 package currency
 
+import "math/bits"
+
 const (
 	// 32 or 64
 	intSize = 32 << (^uint(0) >> 63)
@@ -67,6 +69,10 @@ func mod(x int, d int) (int, bool) {
 	return x % d, true
 }
 
+// alloc computes x*r/s truncated toward zero for a ratio r out of the sum
+// of ratios s, with 0 <= r <= s and s > 0. The product is formed in 128
+// bits, so it is exact for every x: since r <= s, the quotient never
+// exceeds x in magnitude and always fits
 func alloc(x int, r, s int) (int, bool) {
 	if r < 0 || s <= 0 {
 		return 0, false
@@ -74,19 +80,25 @@ func alloc(x int, r, s int) (int, bool) {
 	if r > s {
 		return 0, false
 	}
-	if r == 0 {
+	if r == 0 || x == 0 {
 		return 0, true
 	}
 
-	p, ok := mul(x, r)
-	if !ok {
-		return 0, false
+	// |x| in two's complement; well-defined for loBound as well
+	ux := uint64(x)
+	if x < 0 {
+		ux = -ux
 	}
-	z, ok := div(p, s)
-	if !ok {
-		return 0, false
+	hi, lo := bits.Mul64(ux, uint64(r))
+	// hi < s holds because ux <= 1<<63 and r <= s, so Div64 cannot panic
+	q, _ := bits.Div64(hi, lo, uint64(s))
+	// q <= |x|; for x == loBound and r == s, q is 1<<63 and both the
+	// conversion and the negation wrap around to loBound, as intended
+	z := int64(q)
+	if x < 0 {
+		z = -z
 	}
-	return z, true
+	return int(z), true
 }
 
 func neg(x int) (int, bool) {

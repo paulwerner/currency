@@ -481,3 +481,145 @@ func TestAmount_JSONRoundTripXXX(t *testing.T) {
 		t.Errorf("round trip: got %v, want %v", &back, &a)
 	}
 }
+
+// TestAmount_ValueSemantics guards against the methods fmt and
+// encoding/json look for being declared on *Amount only: an Amount held by
+// value in a struct, map or interface would then silently be rendered as
+// "{}" or "{1999 {94}}"
+func TestAmount_ValueSemantics(t *testing.T) {
+	a := *NewAmount(1999, EUR)
+	const wantJSON = `{"amount":1999,"currency":"EUR"}`
+
+	type order struct {
+		Total Amount  `json:"total"`
+		Ptr   *Amount `json:"ptr"`
+		None  *Amount `json:"none"`
+	}
+	for name, v := range map[string]any{
+		"value":        a,
+		"pointer":      &a,
+		"struct value": order{Total: a, Ptr: &a},
+		"struct ptr":   &order{Total: a, Ptr: &a},
+		"map":          map[string]Amount{"total": a},
+		"slice":        []Amount{a},
+	} {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatalf("[%v] Marshal: unexpected error %v", name, err)
+		}
+		var want string
+		switch name {
+		case "value", "pointer":
+			want = wantJSON
+		case "struct value", "struct ptr":
+			want = `{"total":` + wantJSON + `,"ptr":` + wantJSON + `,"none":null}`
+		case "map":
+			want = `{"total":` + wantJSON + `}`
+		case "slice":
+			want = `[` + wantJSON + `]`
+		}
+		if string(b) != want {
+			t.Errorf("[%v] Marshal = %s, want %s", name, b, want)
+		}
+	}
+
+	var back order
+	in := `{"total":` + wantJSON + `,"ptr":` + wantJSON + `,"none":null}`
+	if err := json.Unmarshal([]byte(in), &back); err != nil {
+		t.Fatalf("Unmarshal: unexpected error %v", err)
+	}
+	if !back.Total.Equals(&a) || back.Ptr == nil || !back.Ptr.Equals(&a) || back.None != nil {
+		t.Errorf("round trip: got %+v", back)
+	}
+
+	for _, got := range []string{
+		fmt.Sprint(a),
+		fmt.Sprint(&a),
+		fmt.Sprintf("%v", a),
+		fmt.Sprintf("%s", a),
+		fmt.Sprint(order{Total: a}.Total),
+	} {
+		if got != "EUR 19.99" {
+			t.Errorf("formatted Amount = %q, want \"EUR 19.99\"", got)
+		}
+	}
+	if got, want := fmt.Sprint([]Amount{a}), "[EUR 19.99]"; got != want {
+		t.Errorf("formatted []Amount = %q, want %q", got, want)
+	}
+
+	// methods are callable on values that are not addressable
+	if got := map[string]Amount{"x": a}["x"].Display("de"); got != "19,99\u00a0€" {
+		t.Errorf("Display on a map element = %q", got)
+	}
+}
+
+// TestAmount_AllocLarge checks that allocation is exact where the product
+// of amount and ratio exceeds the int range, which used to be reported as
+// an overflow although every part fits
+func TestAmount_AllocLarge(t *testing.T) {
+	for i, tc := range []struct {
+		value  int
+		ratios []int
+		parts  []int
+		rest   int
+	}{
+		{math.MaxInt, []int{1, 1}, []int{math.MaxInt / 2, math.MaxInt / 2}, 1},
+		{math.MaxInt - 1, []int{50, 50}, []int{math.MaxInt / 2, math.MaxInt / 2}, 0},
+		{math.MaxInt, []int{math.MaxInt}, []int{math.MaxInt}, 0},
+		{math.MinInt, []int{1}, []int{math.MinInt}, 0},
+		{math.MinInt, []int{1, 1}, []int{math.MinInt / 2, math.MinInt / 2}, 0},
+		{math.MinInt + 1, []int{3, 0, 1}, []int{-(math.MaxInt/4*3 + 2), 0, -(math.MaxInt / 4)}, -1},
+		{2_000_000_000, []int{700_000, 300_000}, []int{1_400_000_000, 600_000_000}, 0},
+	} {
+		parts, rest, err := NewAmount(tc.value, EUR).Alloc(tc.ratios...)
+		if err != nil {
+			t.Errorf("[%v] Alloc: unexpected error %v", i, err)
+			continue
+		}
+		for j, p := range parts {
+			if p.Amount() != tc.parts[j] {
+				t.Errorf("[%v] part %v = %v, want %v", i, j, p.Amount(), tc.parts[j])
+			}
+		}
+		if rest.Amount() != tc.rest {
+			t.Errorf("[%v] rest = %v, want %v", i, rest.Amount(), tc.rest)
+		}
+	}
+
+	// the sum of the ratios still has to fit
+	if _, _, err := NewAmount(1, EUR).Alloc(math.MaxInt, 1); !errors.Is(err, ErrInvalidOperation) {
+		t.Errorf("Alloc(MaxInt, 1): err = %v, want ErrInvalidOperation", err)
+	}
+}
+
+// TestAmount_ExportedKindsReassigned checks that reassigning the exported
+// Kind variables, which any importing package can do, does not change how
+// amounts are rendered or rounded
+func TestAmount_ExportedKindsReassigned(t *testing.T) {
+	std, csh, acc := Standard, Cash, Accounting
+	defer func() { Standard, Cash, Accounting = std, csh, acc }()
+
+	a := NewAmount(1234, SEK) // standard scale 2, cash scale 0
+	Standard, Accounting = csh, csh
+
+	if got, want := a.String(), "SEK 12.34"; got != want {
+		t.Errorf("String() = %q, want %q", got, want)
+	}
+	if got, want := a.Display("sv"), "12,34\u00a0kr"; got != want {
+		t.Errorf("Display() = %q, want %q", got, want)
+	}
+	if got, want := a.DisplayKind("sv", std), "12,34\u00a0kr"; got != want {
+		t.Errorf("DisplayKind(Standard) = %q, want %q", got, want)
+	}
+	if got, want := a.DisplayKind("sv", csh), "12\u00a0kr"; got != want {
+		t.Errorf("DisplayKind(Cash) = %q, want %q", got, want)
+	}
+	r, err := a.Round(csh)
+	if err != nil || r.Amount() != 1200 {
+		t.Errorf("Round(Cash) = %v, %v, want 1200", r, err)
+	}
+	r, err = a.Round(std)
+	if err != nil || r.Amount() != 1234 {
+		t.Errorf("Round(Standard) = %v, %v, want 1234", r, err)
+	}
+}

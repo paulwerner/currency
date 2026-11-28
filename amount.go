@@ -22,7 +22,12 @@ var (
 // The zero value is 0 in the undefined currency XXX and is ready to use.
 // All arithmetic is overflow-checked and returns an error instead of
 // silently wrapping around. Amounts are immutable; operations return a
-// new Amount
+// new Amount.
+//
+// All methods except UnmarshalJSON have value receivers, so an Amount
+// behaves the same whether it is held by value or by pointer: in
+// particular fmt and encoding/json pick up String and MarshalJSON for
+// Amount values embedded in other structs, maps and slices
 type Amount struct {
 	value    int
 	currency Currency
@@ -50,23 +55,23 @@ func NewFromISO(v int, iso string) (*Amount, error) {
 }
 
 // Currency reports the amount's currency
-func (a *Amount) Currency() Currency {
+func (a Amount) Currency() Currency {
 	return a.currency
 }
 
 // Amount reports the amount's value in the currency's minor units
-func (a *Amount) Amount() int {
+func (a Amount) Amount() int {
 	return a.value
 }
 
 // SameCurrency reports whether both amounts are in the same currency
-func (a *Amount) SameCurrency(oa *Amount) bool {
+func (a Amount) SameCurrency(oa *Amount) bool {
 	return a.currency.Equals(oa.currency)
 }
 
 // Add returns the sum a + oa. It returns ErrCurrencyMismatch if the
 // currencies differ and ErrInvalidOperation on overflow
-func (a *Amount) Add(oa *Amount) (*Amount, error) {
+func (a Amount) Add(oa *Amount) (*Amount, error) {
 	if err := a.assertSameCurrency(oa); err != nil {
 		return nil, err
 	}
@@ -83,7 +88,7 @@ func (a *Amount) Add(oa *Amount) (*Amount, error) {
 
 // Sub returns the difference a - oa. It returns ErrCurrencyMismatch if the
 // currencies differ and ErrInvalidOperation on overflow
-func (a *Amount) Sub(oa *Amount) (*Amount, error) {
+func (a Amount) Sub(oa *Amount) (*Amount, error) {
 	if err := a.assertSameCurrency(oa); err != nil {
 		return nil, err
 	}
@@ -99,7 +104,7 @@ func (a *Amount) Sub(oa *Amount) (*Amount, error) {
 }
 
 // Mul returns the product a * n. It returns ErrInvalidOperation on overflow
-func (a *Amount) Mul(n int) (*Amount, error) {
+func (a Amount) Mul(n int) (*Amount, error) {
 	z, ok := mul(a.value, n)
 	if !ok {
 		return nil, ErrInvalidOperation
@@ -113,7 +118,7 @@ func (a *Amount) Mul(n int) (*Amount, error) {
 // Split divides the amount into n equal parts and a remainder holding the
 // indivisible rest, such that the parts and the remainder sum up to the
 // original amount. It returns ErrInvalidSplitNumber if n is not positive
-func (a *Amount) Split(n int) ([]*Amount, *Amount, error) {
+func (a Amount) Split(n int) ([]*Amount, *Amount, error) {
 	if n <= 0 {
 		return nil, nil, ErrInvalidSplitNumber
 	}
@@ -137,8 +142,12 @@ func (a *Amount) Split(n int) ([]*Amount, *Amount, error) {
 // Alloc distributes the amount according to the given ratios, e.g. 50, 30,
 // 20, and returns one part per ratio plus a leftover holding the
 // indivisible rest, such that parts and leftover sum up to the original
-// amount. Ratios must not be negative and must not sum up to zero
-func (a *Amount) Alloc(rs ...int) ([]*Amount, *Amount, error) {
+// amount. Each part is amount*ratio/sum(ratios) truncated toward zero,
+// computed exactly: no amount or ratio is too large as long as the sum of
+// the ratios fits an int. It returns ErrNoRatiosSpecified without ratios
+// and ErrInvalidOperation if a ratio is negative or the ratios sum up to
+// zero or overflow
+func (a Amount) Alloc(rs ...int) ([]*Amount, *Amount, error) {
 	if len(rs) == 0 {
 		return nil, nil, ErrNoRatiosSpecified
 	}
@@ -185,7 +194,7 @@ func (a *Amount) Alloc(rs ...int) ([]*Amount, *Amount, error) {
 // rounds to the currency's smallest unit (a no-op for amounts already in
 // minor units); for Cash it rounds to the currency's cash rounding
 // increment, e.g. to 0.05 for CHF
-func (a *Amount) Round(k Kind) (*Amount, error) {
+func (a Amount) Round(k Kind) (*Amount, error) {
 	step, ok := a.roundingStep(k)
 	if !ok {
 		return nil, ErrInvalidOperation
@@ -198,9 +207,9 @@ func (a *Amount) Round(k Kind) (*Amount, error) {
 }
 
 // roundingStep reports the kind's rounding increment in minor units
-func (a *Amount) roundingStep(k Kind) (int, bool) {
-	stdScale, _ := Standard.Rounding(a.currency)
-	scale, inc := k.Rounding(a.currency)
+func (a Amount) roundingStep(k Kind) (int, bool) {
+	stdScale, _ := a.currency.roundingFor(standard)
+	scale, inc := a.currency.roundingFor(k.rounding)
 	if scale > stdScale {
 		// rounding scales beyond the currency's minor unit cannot be
 		// represented by an integer amount of minor units
@@ -215,14 +224,14 @@ func (a *Amount) roundingStep(k Kind) (int, bool) {
 
 // String returns a locale-independent representation of the amount in the
 // form "EUR 12.34", using the currency's standard scale
-func (a *Amount) String() string {
+func (a Amount) String() string {
 	return a.currency.String() + " " + a.formatValue()
 }
 
 // formatValue renders the plain decimal value using the standard scale,
 // e.g. 1234 EUR -> "12.34", 1234 JPY -> "1234"
-func (a *Amount) formatValue() string {
-	scale, _ := Standard.Rounding(a.currency)
+func (a Amount) formatValue() string {
+	scale, _ := a.currency.roundingFor(standard)
 	if scale == 0 {
 		// also avoids negating loBound below, which would overflow
 		return strconv.Itoa(a.value)
@@ -250,7 +259,7 @@ type amountJSON struct {
 }
 
 // MarshalJSON encodes the amount as {"amount":<minor units>,"currency":"<ISO code>"}
-func (a *Amount) MarshalJSON() ([]byte, error) {
+func (a Amount) MarshalJSON() ([]byte, error) {
 	return json.Marshal(amountJSON{
 		Amount:   ptr(int64(a.value)),
 		Currency: a.currency.Code(),
@@ -288,7 +297,7 @@ func (a *Amount) UnmarshalJSON(b []byte) error {
 func ptr[T any](v T) *T { return &v }
 
 // Equals reports whether both amounts have the same value and currency
-func (a *Amount) Equals(oa *Amount) bool {
+func (a Amount) Equals(oa *Amount) bool {
 	return a.value == oa.value &&
 		a.currency.Equals(oa.currency)
 }
@@ -296,7 +305,7 @@ func (a *Amount) Equals(oa *Amount) bool {
 // Cmp compares a and oa and returns -1 if a is less than oa, 0 if they are
 // equal, and +1 if a is greater than oa. It returns ErrCurrencyMismatch if
 // the currencies differ
-func (a *Amount) Cmp(oa *Amount) (int, error) {
+func (a Amount) Cmp(oa *Amount) (int, error) {
 	if err := a.assertSameCurrency(oa); err != nil {
 		return 0, err
 	}
@@ -312,7 +321,7 @@ func (a *Amount) Cmp(oa *Amount) (int, error) {
 
 // GreaterThan reports whether a is greater than oa.
 // It returns ErrCurrencyMismatch if the currencies differ
-func (a *Amount) GreaterThan(oa *Amount) (bool, error) {
+func (a Amount) GreaterThan(oa *Amount) (bool, error) {
 	c, err := a.Cmp(oa)
 	if err != nil {
 		return false, err
@@ -322,7 +331,7 @@ func (a *Amount) GreaterThan(oa *Amount) (bool, error) {
 
 // GreaterThanOrEqual reports whether a is greater than or equal to oa.
 // It returns ErrCurrencyMismatch if the currencies differ
-func (a *Amount) GreaterThanOrEqual(oa *Amount) (bool, error) {
+func (a Amount) GreaterThanOrEqual(oa *Amount) (bool, error) {
 	c, err := a.Cmp(oa)
 	if err != nil {
 		return false, err
@@ -332,7 +341,7 @@ func (a *Amount) GreaterThanOrEqual(oa *Amount) (bool, error) {
 
 // LessThan reports whether a is less than oa.
 // It returns ErrCurrencyMismatch if the currencies differ
-func (a *Amount) LessThan(oa *Amount) (bool, error) {
+func (a Amount) LessThan(oa *Amount) (bool, error) {
 	c, err := a.Cmp(oa)
 	if err != nil {
 		return false, err
@@ -342,7 +351,7 @@ func (a *Amount) LessThan(oa *Amount) (bool, error) {
 
 // LessThanOrEqual reports whether a is less than or equal to oa.
 // It returns ErrCurrencyMismatch if the currencies differ
-func (a *Amount) LessThanOrEqual(oa *Amount) (bool, error) {
+func (a Amount) LessThanOrEqual(oa *Amount) (bool, error) {
 	c, err := a.Cmp(oa)
 	if err != nil {
 		return false, err
@@ -351,23 +360,23 @@ func (a *Amount) LessThanOrEqual(oa *Amount) (bool, error) {
 }
 
 // IsPositive reports whether the amount is greater than zero
-func (a *Amount) IsPositive() bool {
+func (a Amount) IsPositive() bool {
 	return a.value > 0
 }
 
 // IsZero reports whether the amount is zero
-func (a *Amount) IsZero() bool {
+func (a Amount) IsZero() bool {
 	return a.value == 0
 }
 
 // IsNegative reports whether the amount is less than zero
-func (a *Amount) IsNegative() bool {
+func (a Amount) IsNegative() bool {
 	return a.value < 0
 }
 
 // Abs returns the absolute value of the amount.
 // It returns ErrInvalidOperation on overflow
-func (a *Amount) Abs() (*Amount, error) {
+func (a Amount) Abs() (*Amount, error) {
 	v, ok := abs(a.value)
 	if !ok {
 		return nil, ErrInvalidOperation
@@ -377,7 +386,7 @@ func (a *Amount) Abs() (*Amount, error) {
 
 // Neg returns the amount with its sign inverted.
 // It returns ErrInvalidOperation on overflow
-func (a *Amount) Neg() (*Amount, error) {
+func (a Amount) Neg() (*Amount, error) {
 	v, ok := neg(a.value)
 	if !ok {
 		return nil, ErrInvalidOperation
@@ -389,7 +398,7 @@ func (a *Amount) Neg() (*Amount, error) {
 // PRIVATE
 //
 
-func (a *Amount) assertSameCurrency(oa *Amount) error {
+func (a Amount) assertSameCurrency(oa *Amount) error {
 	if !a.currency.Equals(oa.currency) {
 		return ErrCurrencyMismatch
 	}

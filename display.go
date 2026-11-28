@@ -28,8 +28,8 @@ import (
 // likely-subtags mapping is applied either: truncation sends "zh-TW" to
 // "zh" (Simplified), not to "zh-Hant" — pass the script subtag explicitly
 // where it matters.
-func (a *Amount) Display(locale string) string {
-	scale, _ := Standard.Rounding(a.currency)
+func (a Amount) Display(locale string) string {
+	scale, _ := a.currency.roundingFor(standard)
 	return a.display(lookupLocale(locale), formatStandard, a.value, scale)
 }
 
@@ -48,8 +48,8 @@ func (a *Amount) Display(locale string) string {
 //
 // Locale lookup, symbol resolution, currency spacing, and the documented
 // limitations are the same as for Display.
-func (a *Amount) DisplayKind(locale string, k Kind) string {
-	stdScale, _ := Standard.Rounding(a.currency)
+func (a Amount) DisplayKind(locale string, k Kind) string {
+	stdScale, _ := a.currency.roundingFor(standard)
 	v, scale := a.value, stdScale
 	if k.rounding == cash {
 		v, scale = a.cashValue(k, stdScale)
@@ -62,12 +62,12 @@ func (a *Amount) DisplayKind(locale string, k Kind) string {
 // returning the value in units of 10^-scale. When rounding overflows it
 // falls back to the unrounded value at the standard scale (see the
 // DisplayKind doc comment)
-func (a *Amount) cashValue(k Kind, stdScale int) (v, scale int) {
+func (a Amount) cashValue(k Kind, stdScale int) (v, scale int) {
 	r, err := a.Round(k)
 	if err != nil {
 		return a.value, stdScale
 	}
-	cashScale, _ := k.Rounding(a.currency)
+	cashScale, _ := a.currency.roundingFor(k.rounding)
 	if cashScale > stdScale {
 		// same clamp as roundingStep: scales beyond the currency's
 		// minor unit cannot be represented
@@ -86,7 +86,7 @@ func (a *Amount) cashValue(k Kind, stdScale int) (v, scale int) {
 // display renders v — an integer in units of 10^-scale of the amount's
 // currency — using the locale at the given table index and the pattern
 // selected by the format style
-func (a *Amount) display(idx int, style formatStyle, v, scale int) string {
+func (a Amount) display(idx int, style formatStyle, v, scale int) string {
 	loc := flattenLocale(idx)
 	p := loc.standard
 	if style == formatAccounting {

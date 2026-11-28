@@ -1,8 +1,15 @@
 package currency
 
 import (
+	"encoding"
+	"encoding/json"
 	"errors"
 	"testing"
+)
+
+var (
+	_ encoding.TextMarshaler   = Currency{}
+	_ encoding.TextUnmarshaler = (*Currency)(nil)
 )
 
 func TestCurrency_Equals(t *testing.T) {
@@ -182,5 +189,70 @@ func TestKind_CashRounding(t *testing.T) {
 		if incr != tc.wantIncrement {
 			t.Errorf("[%v]:[%s] want increment %v, got %v", i, tc.cur, tc.wantIncrement, incr)
 		}
+	}
+}
+
+// TestCurrency_Text covers the text encoding of a Currency, which is what
+// encoding/json uses: without it a Currency field silently encoded as "{}"
+// and could not be decoded at all
+func TestCurrency_Text(t *testing.T) {
+	type payload struct {
+		Cur  Currency         `json:"cur"`
+		Ptr  *Currency        `json:"ptr"`
+		None *Currency        `json:"none"`
+		By   map[Currency]int `json:"by"`
+	}
+	eur := EUR
+	in := payload{Cur: USD, Ptr: &eur, By: map[Currency]int{JPY: 1}}
+	const want = `{"cur":"USD","ptr":"EUR","none":null,"by":{"JPY":1}}`
+
+	b, err := json.Marshal(in)
+	if err != nil {
+		t.Fatalf("Marshal: unexpected error %v", err)
+	}
+	if string(b) != want {
+		t.Errorf("Marshal = %s, want %s", b, want)
+	}
+
+	var back payload
+	if err := json.Unmarshal(b, &back); err != nil {
+		t.Fatalf("Unmarshal: unexpected error %v", err)
+	}
+	if !back.Cur.Equals(USD) || back.Ptr == nil || !back.Ptr.Equals(EUR) ||
+		back.None != nil || back.By[JPY] != 1 {
+		t.Errorf("round trip: got %+v", back)
+	}
+
+	// the zero value round-trips as the canonical XXX
+	b, err = json.Marshal(Currency{})
+	if err != nil || string(b) != `"XXX"` {
+		t.Errorf("Marshal(Currency{}) = %s, %v, want \"XXX\"", b, err)
+	}
+	var c Currency
+	if err := json.Unmarshal([]byte(`"xxx"`), &c); err != nil || c != XXX {
+		t.Errorf("Unmarshal(\"xxx\") = %v, %v, want XXX", c, err)
+	}
+
+	// a failed decode reports the cause and leaves the target untouched
+	for _, tc := range []struct {
+		in      string
+		wantErr error
+	}{
+		{`"BTC"`, ErrISOCodeNotRecognized},
+		{`"EURO"`, ErrISOCodeMalformed},
+		{`""`, ErrISOCodeMalformed},
+		{`"E\u00dcR"`, ErrISOCodeMalformed},
+	} {
+		c := CHF
+		if err := json.Unmarshal([]byte(tc.in), &c); !errors.Is(err, tc.wantErr) {
+			t.Errorf("Unmarshal(%s): err = %v, want %v", tc.in, err, tc.wantErr)
+		}
+		if c != CHF {
+			t.Errorf("Unmarshal(%s): target changed to %v", tc.in, c)
+		}
+	}
+	c = CHF
+	if err := json.Unmarshal([]byte(`978`), &c); err == nil || c != CHF {
+		t.Errorf("Unmarshal(978) = %v, %v, want an error and CHF", c, err)
 	}
 }
