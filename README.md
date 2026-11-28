@@ -65,7 +65,8 @@ func main() {
 - JSON de-/serialization of `Amount` (`{"amount":500,"currency":"DKK"}`)
   and `Currency` (`"DKK"`), whether held by value or by pointer
 - locale-based formatting from CLDR data: `Display("de-CH")` → `EUR 1’234.56`,
-  with BCP 47 tag normalization and parent-chain fallback
+  with BCP 47 tag normalization, CLDR parent-chain inheritance for the
+  generated locales and truncating fallback for all others
 - kind-based displaying: `DisplayKind("en", currency.Accounting)` →
   `($12.34)` for negatives, `DisplayKind("sv", currency.Cash)` → `12 kr`
   (cash rounding at the cash scale)

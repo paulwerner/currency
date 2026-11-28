@@ -117,7 +117,10 @@ func (a Amount) Mul(n int) (*Amount, error) {
 
 // Split divides the amount into n equal parts and a remainder holding the
 // indivisible rest, such that the parts and the remainder sum up to the
-// original amount. It returns ErrInvalidSplitNumber if n is not positive
+// original amount. It returns ErrInvalidSplitNumber if n is not positive.
+//
+// Split allocates all n parts: bound n before passing a number that comes
+// from untrusted input, or the process may run out of memory
 func (a Amount) Split(n int) ([]*Amount, *Amount, error) {
 	if n <= 0 {
 		return nil, nil, ErrInvalidSplitNumber

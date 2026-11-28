@@ -65,6 +65,18 @@ type rawNumbers struct {
 	symbols                        map[string]string // ISO 4217 code -> symbol
 }
 
+// accountingPattern reports the effective accounting pattern. root aliases
+// its accounting format to the standard one, and CLDR resolves an alias
+// in the locale the lookup started from: a locale without an accounting
+// pattern of its own anywhere on its parent chain uses its own effective
+// standard pattern, not root's
+func (r *rawNumbers) accountingPattern() string {
+	if r.accounting != "" {
+		return r.accounting
+	}
+	return r.standard
+}
+
 // currencySeparators reports the decimal and group separator to format
 // currency amounts with: the currency-specific ones where defined, the
 // general ones otherwise
@@ -143,9 +155,10 @@ func (b *builder) genLocales(w *gen.Writer, db *cldr.CLDR) {
 			if r.decimal == "" || r.group == "" || r.minus == "" || r.standard == "" {
 				log.Fatalf("error root locale data is incomplete: %+v", r)
 			}
-			if r.accounting == "" {
-				// root's accounting format is an alias to the standard one
-				r.accounting = r.standard
+			if r.accounting != "" {
+				// accountingPattern relies on root aliasing its accounting
+				// format to the standard one
+				log.Fatalf("error root locale defines an accounting pattern %q", r.accounting)
 			}
 		}
 		resolved[loc] = r
@@ -231,8 +244,8 @@ func (b *builder) genLocales(w *gen.Writer, db *cldr.CLDR) {
 		if r.standard != p.standard {
 			d.standard = patternRef(r.standard)
 		}
-		if r.accounting != p.accounting {
-			d.accounting = patternRef(r.accounting)
+		if a := r.accountingPattern(); a != p.accountingPattern() {
+			d.accounting = patternRef(a)
 		}
 		for _, code := range codes {
 			if s := r.symbols[code]; s != "" && s != p.symbols[code] {
@@ -396,7 +409,10 @@ func extractNumbers(loc string, ldml *cldr.LDML) *rawNumbers {
 			}
 			for _, f := range cfl.CurrencyFormat {
 				if f.Alias != nil {
-					continue // e.g. root aliases accounting to standard
+					if loc != "root" || f.Type != "accounting" {
+						log.Fatalf("error %s: unexpected alias in currencyFormat %q", loc, f.Type)
+					}
+					continue // resolved by accountingPattern
 				}
 				var dst *string
 				switch f.Type {
