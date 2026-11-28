@@ -29,6 +29,15 @@ func TestAmount_Display(t *testing.T) {
 		{123456, EUR, "de-CH", "EUR 1’234.56"},
 		{-123456, EUR, "de-CH", "EUR-1’234.56"},
 
+		// currency-specific separators: de-AT groups currency amounts
+		// with "." (plain numbers with a no-break space), fr-CH uses a
+		// decimal point for currency amounts (plain numbers a comma)
+		{123456789, EUR, "de-AT", "€\u00a01.234.567,89"},
+		{-123456789, EUR, "de-AT", "-€\u00a01.234.567,89"},
+		{123456, CHF, "fr-CH", "1\u202f234.56\u00a0CHF"},
+		{-123456, EUR, "fr-CH", "-1\u202f234.56\u00a0€"},
+		{1234567, JPY, "fr-CH", "1\u202f234\u202f567\u00a0JPY"},
+
 		// currency spacing: en has no CHF symbol, the ISO-code fallback
 		// ends in a letter and gets a no-break space before the digits
 		{1234, CHF, "en", "CHF 12.34"},
@@ -64,6 +73,9 @@ func TestAmount_Display(t *testing.T) {
 		{1234, CHF, "klingon", "CHF 12.34"},
 		{1234, USD, "", "US$ 12.34"},
 		{1234, XXX, "en", "¤12.34"},
+		// fr's own "XXX" symbol is an unconfirmed draft in CLDR and
+		// therefore not used
+		{1234, XXX, "fr", "12,34\u00a0¤"},
 	} {
 		a := NewAmount(tc.value, tc.cur)
 		if got := a.Display(tc.locale); got != tc.want {
@@ -224,5 +236,51 @@ func TestAmount_DisplayKind_RoundingOverflow(t *testing.T) {
 	}
 	if got, want := a.DisplayKind("sv", Cash), a.Display("sv"); got != want {
 		t.Errorf("[MinInt SEK]: want %q, got %q", want, got)
+	}
+}
+
+// TestAmount_Display_CurrencySpacing checks CLDR's currency spacing rule:
+// a no-break space separates symbol and number where the symbol's edge
+// character is neither a symbol nor a separator — not only for letters
+func TestAmount_Display_CurrencySpacing(t *testing.T) {
+	for _, tc := range []struct {
+		r    rune
+		want bool
+	}{
+		{'F', true},       // CHF
+		{'.', true},       // kr.
+		{'\u200f', true},  // right-to-left mark closing the Arabic SAR symbol
+		{'$', false},      // currency symbol
+		{'€', false},      // currency symbol
+		{'\u00a0', false}, // already a space
+	} {
+		if got := needsCurrencySpacing(tc.r); got != tc.want {
+			t.Errorf("needsCurrencySpacing(%q) = %v, want %v", tc.r, got, tc.want)
+		}
+	}
+
+	for _, tc := range []struct {
+		value  int
+		cur    Currency
+		locale string
+		kind   Kind
+		want   string
+	}{
+		// ar's accounting pattern "¤#,##0.00" abuts the symbol, which
+		// ends in a right-to-left mark, with the digits
+		{1234, SAR, "ar", Accounting, "ر.س.\u200f\u00a012.34"},
+		{-1234, SAR, "ar", Accounting, "(ر.س.\u200f\u00a012.34)"},
+		// a symbol character next to the digits needs no space
+		{1234, USD, "en", Accounting, "$12.34"},
+		// the minus sign of de-CH's "¤-#,##0.00" sits between symbol
+		// and digits: the symbol is not adjacent, no space is inserted
+		{-1234, CHF, "de-CH", Standard, "CHF-12.34"},
+		// patterns that already carry a space do not get a second one
+		{1234, CHF, "de", Standard, "12,34\u00a0CHF"},
+	} {
+		a := NewAmount(tc.value, tc.cur)
+		if got := a.DisplayKind(tc.locale, tc.kind); got != tc.want {
+			t.Errorf("[%v %v %v]: want %q, got %q", tc.locale, tc.cur, tc.value, tc.want, got)
+		}
 	}
 }

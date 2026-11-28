@@ -13,6 +13,19 @@
 // project; see internal/cldrgen and the Makefile for how to regenerate
 // the tables.
 //
+// The scale of a currency — the number of fractional digits its integer
+// amounts count, reported by Standard.Rounding — is CLDR's, which for a
+// few currencies differs from the ISO 4217 minor unit: CLDR drops minor
+// units that are no longer in practical use, so IQD has scale 0 where ISO
+// 4217 specifies 3, and AFN, ALL, IRR, KPW, LAK, LBP, MGA, MMK, RSD, SLL,
+// SOS, SYP and YER have scale 0 where ISO 4217 specifies 2. Convert
+// explicitly when exchanging integer amounts with systems that use ISO
+// 4217 exponents.
+//
+// Amount and Currency implement json.Marshaler and encoding.TextMarshaler
+// respectively with value receivers, so both serialize correctly whether
+// they are held by value or by pointer.
+//
 // A minimal example:
 //
 //	price := currency.NewAmount(1999, currency.EUR) // 19.99 EUR

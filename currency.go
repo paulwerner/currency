@@ -42,8 +42,17 @@ var (
 // scale is the number of fractional decimals and increment is the number of
 // units in terms of 10^(-scale) to which to round to
 func (k Kind) Rounding(cur Currency) (scale, increment int) {
-	info := currency.Elem(int(cur.index))[3]
-	switch k.rounding {
+	return cur.roundingFor(k.rounding)
+}
+
+// roundingFor reports the currency's scale and rounding increment for the
+// given rounding type. The package itself resolves scales through this
+// method rather than through the exported Standard and Cash variables:
+// those can be reassigned by any importing package, which must not be
+// able to change how amounts are rounded or rendered
+func (c Currency) roundingFor(r rounding) (scale, increment int) {
+	info := currency.Elem(int(c.index))[3]
+	switch r {
 	case standard:
 		info &= roundMask
 	case cash:
@@ -75,6 +84,25 @@ func (c Currency) String() string {
 // false otherwise
 func (c Currency) Equals(oc Currency) bool {
 	return c.index == oc.index
+}
+
+// MarshalText implements encoding.TextMarshaler. It encodes the currency
+// as its 3-letter ISO 4217 code, which is also how encoding/json renders a
+// Currency: as the JSON string "EUR"
+func (c Currency) MarshalText() ([]byte, error) {
+	return []byte(c.String()), nil
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler. It decodes a 3-letter
+// ISO 4217 code as accepted by CurrencyFromISO and leaves the currency
+// untouched if the code cannot be parsed
+func (c *Currency) UnmarshalText(b []byte) error {
+	cur, err := CurrencyFromISO(string(b))
+	if err != nil {
+		return err
+	}
+	*c = *cur
+	return nil
 }
 
 var (

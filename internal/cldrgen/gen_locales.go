@@ -11,7 +11,9 @@
 //
 // Extraction is limited to the latn numbering system and to the default
 // (non-"short") currency format length; compact notation, other digit
-// systems, and per-currency pattern overrides are out of scope.
+// systems, and per-currency pattern overrides are out of scope. Elements
+// whose draft status is below "contributed" are ignored, as they are by
+// ICU and the official CLDR JSON distribution.
 package main
 
 import (
@@ -53,8 +55,40 @@ const currencySymbolPlaceholder = "¤"
 // Empty strings mean "not defined here".
 type rawNumbers struct {
 	decimal, group, minus string
-	standard, accounting  string            // unparsed currency format patterns
-	symbols               map[string]string // ISO 4217 code -> symbol
+	// currencyDecimal and currencyGroup are the optional separators that
+	// replace decimal and group when formatting currency amounts (TR35
+	// "Number Symbols"), e.g. de_AT groups plain numbers with a no-break
+	// space but currency amounts with ".". They inherit independently of
+	// decimal and group
+	currencyDecimal, currencyGroup string
+	standard, accounting           string            // unparsed currency format patterns
+	symbols                        map[string]string // ISO 4217 code -> symbol
+}
+
+// accountingPattern reports the effective accounting pattern. root aliases
+// its accounting format to the standard one, and CLDR resolves an alias
+// in the locale the lookup started from: a locale without an accounting
+// pattern of its own anywhere on its parent chain uses its own effective
+// standard pattern, not root's
+func (r *rawNumbers) accountingPattern() string {
+	if r.accounting != "" {
+		return r.accounting
+	}
+	return r.standard
+}
+
+// currencySeparators reports the decimal and group separator to format
+// currency amounts with: the currency-specific ones where defined, the
+// general ones otherwise
+func (r *rawNumbers) currencySeparators() (decimal, group string) {
+	decimal, group = r.decimal, r.group
+	if r.currencyDecimal != "" {
+		decimal = r.currencyDecimal
+	}
+	if r.currencyGroup != "" {
+		group = r.currencyGroup
+	}
+	return decimal, group
 }
 
 func (b *builder) genLocales(w *gen.Writer, db *cldr.CLDR) {
@@ -110,6 +144,8 @@ func (b *builder) genLocales(w *gen.Writer, db *cldr.CLDR) {
 		overlayString(&r.decimal, x.decimal)
 		overlayString(&r.group, x.group)
 		overlayString(&r.minus, x.minus)
+		overlayString(&r.currencyDecimal, x.currencyDecimal)
+		overlayString(&r.currencyGroup, x.currencyGroup)
 		overlayString(&r.standard, x.standard)
 		overlayString(&r.accounting, x.accounting)
 		for c, s := range x.symbols {
@@ -119,9 +155,10 @@ func (b *builder) genLocales(w *gen.Writer, db *cldr.CLDR) {
 			if r.decimal == "" || r.group == "" || r.minus == "" || r.standard == "" {
 				log.Fatalf("error root locale data is incomplete: %+v", r)
 			}
-			if r.accounting == "" {
-				// root's accounting format is an alias to the standard one
-				r.accounting = r.standard
+			if r.accounting != "" {
+				// accountingPattern relies on root aliasing its accounting
+				// format to the standard one
+				log.Fatalf("error root locale defines an accounting pattern %q", r.accounting)
 			}
 		}
 		resolved[loc] = r
@@ -197,14 +234,18 @@ func (b *builder) genLocales(w *gen.Writer, db *cldr.CLDR) {
 			d.parent = uint16(index[pid])
 			p = resolve(pid)
 		}
-		d.decimal = diffString(r.decimal, p.decimal)
-		d.group = diffString(r.group, p.group)
+		// the tables only serve currency formatting, so they store the
+		// separators effective for currency amounts
+		decimal, group := r.currencySeparators()
+		pDecimal, pGroup := p.currencySeparators()
+		d.decimal = diffString(decimal, pDecimal)
+		d.group = diffString(group, pGroup)
 		d.minus = diffString(r.minus, p.minus)
 		if r.standard != p.standard {
 			d.standard = patternRef(r.standard)
 		}
-		if r.accounting != p.accounting {
-			d.accounting = patternRef(r.accounting)
+		if a := r.accountingPattern(); a != p.accountingPattern() {
+			d.accounting = patternRef(a)
 		}
 		for _, code := range codes {
 			if s := r.symbols[code]; s != "" && s != p.symbols[code] {
@@ -260,10 +301,50 @@ func value(loc string, c *cldr.Common) string {
 	return c.Data()
 }
 
+// usable reports whether a CLDR leaf element is to be extracted: elements
+// with an alt attribute (narrow/variant forms) are skipped, and so are
+// elements with a draft status below "contributed", which CLDR does not
+// consider fit for production use
+func usable(c *cldr.Common) bool {
+	return c.Alt == "" && c.Draft != "unconfirmed" && c.Draft != "provisional"
+}
+
+// The currency spacing rule implemented by Amount.Display: insert a
+// no-break space between the currency symbol and the number wherever the
+// symbol's adjacent character is neither a symbol nor a separator. It is
+// defined by root and repeated verbatim by some locales; the generator
+// rejects any locale that deviates from it.
+const (
+	spacingCurrencyMatch    = "[[:^S:]&[:^Z:]]"
+	spacingSurroundingMatch = "[:digit:]"
+	spacingInsertBetween    = "\u00a0"
+)
+
+// checkSpacing fails if one side of a locale's currencySpacing element
+// differs from the rule hard-coded into the runtime
+func checkSpacing(loc, side string, currencyMatch, surroundingMatch, insertBetween []*cldr.Common) {
+	for _, f := range []struct {
+		name  string
+		elems []*cldr.Common
+		want  string
+	}{
+		{"currencyMatch", currencyMatch, spacingCurrencyMatch},
+		{"surroundingMatch", surroundingMatch, spacingSurroundingMatch},
+		{"insertBetween", insertBetween, spacingInsertBetween},
+	} {
+		for _, e := range f.elems {
+			if v := value(loc, e); v != "" && v != f.want {
+				log.Fatalf("error %s: currencySpacing/%s/%s is %q, the runtime implements %q",
+					loc, side, f.name, v, f.want)
+			}
+		}
+	}
+}
+
 // extractNumbers pulls the latn number symbols, the default-length
 // standard and accounting currency format patterns, and the currency
-// symbols out of a single, unresolved locale file. Elements with an alt
-// attribute (narrow/variant forms) are skipped
+// symbols out of a single, unresolved locale file. Elements that are not
+// usable (alt forms, low draft status) are skipped
 func extractNumbers(loc string, ldml *cldr.LDML) *rawNumbers {
 	r := &rawNumbers{symbols: map[string]string{}}
 	if ldml.Numbers == nil {
@@ -285,18 +366,28 @@ func extractNumbers(loc string, ldml *cldr.LDML) *rawNumbers {
 			continue
 		}
 		for _, e := range s.Decimal {
-			if e.Alt == "" {
+			if usable(&e.Common) {
 				setOnce("decimal", &r.decimal, value(loc, &e.Common))
 			}
 		}
 		for _, e := range s.Group {
-			if e.Alt == "" {
+			if usable(&e.Common) {
 				setOnce("group", &r.group, value(loc, &e.Common))
 			}
 		}
 		for _, e := range s.MinusSign {
-			if e.Alt == "" {
+			if usable(&e.Common) {
 				setOnce("minusSign", &r.minus, value(loc, &e.Common))
+			}
+		}
+		for _, e := range s.CurrencyDecimal {
+			if usable(&e.Common) {
+				setOnce("currencyDecimal", &r.currencyDecimal, value(loc, &e.Common))
+			}
+		}
+		for _, e := range s.CurrencyGroup {
+			if usable(&e.Common) {
+				setOnce("currencyGroup", &r.currencyGroup, value(loc, &e.Common))
 			}
 		}
 	}
@@ -304,13 +395,24 @@ func extractNumbers(loc string, ldml *cldr.LDML) *rawNumbers {
 		if cf.NumberSystem != "latn" {
 			continue
 		}
+		for _, cs := range cf.CurrencySpacing {
+			for _, e := range cs.BeforeCurrency {
+				checkSpacing(loc, "beforeCurrency", e.CurrencyMatch, e.SurroundingMatch, e.InsertBetween)
+			}
+			for _, e := range cs.AfterCurrency {
+				checkSpacing(loc, "afterCurrency", e.CurrencyMatch, e.SurroundingMatch, e.InsertBetween)
+			}
+		}
 		for _, cfl := range cf.CurrencyFormatLength {
 			if cfl.Type != "" {
 				continue // "short" is compact notation; out of scope
 			}
 			for _, f := range cfl.CurrencyFormat {
 				if f.Alias != nil {
-					continue // e.g. root aliases accounting to standard
+					if loc != "root" || f.Type != "accounting" {
+						log.Fatalf("error %s: unexpected alias in currencyFormat %q", loc, f.Type)
+					}
+					continue // resolved by accountingPattern
 				}
 				var dst *string
 				switch f.Type {
@@ -322,7 +424,7 @@ func extractNumbers(loc string, ldml *cldr.LDML) *rawNumbers {
 					continue
 				}
 				for _, p := range f.Pattern {
-					if p.Alt == "" {
+					if usable(&p.Common) {
 						setOnce(f.Type+" pattern", dst, value(loc, &p.Common))
 					}
 				}
@@ -333,7 +435,7 @@ func extractNumbers(loc string, ldml *cldr.LDML) *rawNumbers {
 		for _, c := range ldml.Numbers.Currencies.Currency {
 			var sym string
 			for _, s := range c.Symbol {
-				if s.Alt == "" {
+				if usable(s) {
 					setOnce("symbol for "+c.Type, &sym, value(loc, s))
 				}
 			}

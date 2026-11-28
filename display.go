@@ -18,18 +18,25 @@ import (
 // exact tag first, then truncates subtags ("de-CH-1996" → "de-CH" → "de"),
 // and falls back to the root locale for tags not in the generated tables.
 // The currency symbol is resolved along the locale's CLDR parent chain and
-// falls back to the ISO code when no symbol is defined; where a letter of
-// the symbol would abut a digit, a no-break space is inserted (CLDR's
-// currency-spacing rule in simplified form), e.g. "CHF 12.34" for "en".
+// falls back to the ISO code when no symbol is defined; where the symbol
+// abuts the number with a character that is neither a symbol nor a
+// separator, a no-break space is inserted (CLDR's currency-spacing rule),
+// e.g. "CHF 12.34" for "en". Digits are separated with the locale's
+// currency-specific decimal and group separators where CLDR defines them:
+// "€ 1.234,56" for "de-AT" and "1 234.56 CHF" for "fr-CH".
 //
 // Limitations: only the "latn" numbering system is supported, per-currency
 // pattern overrides and CLDR's minimum-grouping-digits rule are not
 // applied, and no bidi isolation marks are emitted for RTL locales. No
 // likely-subtags mapping is applied either: truncation sends "zh-TW" to
 // "zh" (Simplified), not to "zh-Hant" — pass the script subtag explicitly
-// where it matters.
-func (a *Amount) Display(locale string) string {
-	scale, _ := Standard.Rounding(a.currency)
+// where it matters. Truncation also differs from CLDR's own parent chain
+// for regional variants that are not in the generated tables: "es-US"
+// renders like "es" ("1.234,56") although CLDR inherits it from "es-419"
+// ("1,234.56"). Where decimal and group separators must be right, pass a
+// locale the tables contain.
+func (a Amount) Display(locale string) string {
+	scale, _ := a.currency.roundingFor(standard)
 	return a.display(lookupLocale(locale), formatStandard, a.value, scale)
 }
 
@@ -48,8 +55,8 @@ func (a *Amount) Display(locale string) string {
 //
 // Locale lookup, symbol resolution, currency spacing, and the documented
 // limitations are the same as for Display.
-func (a *Amount) DisplayKind(locale string, k Kind) string {
-	stdScale, _ := Standard.Rounding(a.currency)
+func (a Amount) DisplayKind(locale string, k Kind) string {
+	stdScale, _ := a.currency.roundingFor(standard)
 	v, scale := a.value, stdScale
 	if k.rounding == cash {
 		v, scale = a.cashValue(k, stdScale)
@@ -62,12 +69,12 @@ func (a *Amount) DisplayKind(locale string, k Kind) string {
 // returning the value in units of 10^-scale. When rounding overflows it
 // falls back to the unrounded value at the standard scale (see the
 // DisplayKind doc comment)
-func (a *Amount) cashValue(k Kind, stdScale int) (v, scale int) {
+func (a Amount) cashValue(k Kind, stdScale int) (v, scale int) {
 	r, err := a.Round(k)
 	if err != nil {
 		return a.value, stdScale
 	}
-	cashScale, _ := k.Rounding(a.currency)
+	cashScale, _ := a.currency.roundingFor(k.rounding)
 	if cashScale > stdScale {
 		// same clamp as roundingStep: scales beyond the currency's
 		// minor unit cannot be represented
@@ -86,7 +93,7 @@ func (a *Amount) cashValue(k Kind, stdScale int) (v, scale int) {
 // display renders v — an integer in units of 10^-scale of the amount's
 // currency — using the locale at the given table index and the pattern
 // selected by the format style
-func (a *Amount) display(idx int, style formatStyle, v, scale int) string {
+func (a Amount) display(idx int, style formatStyle, v, scale int) string {
 	loc := flattenLocale(idx)
 	p := loc.standard
 	if style == formatAccounting {
@@ -99,22 +106,40 @@ func (a *Amount) display(idx int, style formatStyle, v, scale int) string {
 		prefix, suffix = p.negPrefix, p.negSuffix
 	}
 	symbol := localeSymbol(idx, a.currency.Code())
-	prefix = expandAffix(prefix, symbol, loc.minus)
-	suffix = expandAffix(suffix, symbol, loc.minus)
 
 	var b strings.Builder
-	b.WriteString(prefix)
-	// simplified CLDR currency spacing: the number always starts and
-	// ends with a digit, so only the affix side needs checking
-	if r, _ := utf8.DecodeLastRuneInString(prefix); unicode.IsLetter(r) {
-		b.WriteString("\u00a0")
+	b.WriteString(expandAffix(prefix, symbol, loc.minus))
+	// CLDR currency spacing (beforeCurrency/afterCurrency): the number
+	// always starts and ends with a digit, so only the symbol's side
+	// needs checking, and only where the pattern puts the symbol right
+	// next to the number
+	if strings.HasSuffix(prefix, currencyPlaceholder) {
+		if r, _ := utf8.DecodeLastRuneInString(symbol); needsCurrencySpacing(r) {
+			b.WriteString("\u00a0")
+		}
 	}
 	b.WriteString(number)
-	if r, _ := utf8.DecodeRuneInString(suffix); unicode.IsLetter(r) {
-		b.WriteString("\u00a0")
+	if strings.HasPrefix(suffix, currencyPlaceholder) {
+		if r, _ := utf8.DecodeRuneInString(symbol); needsCurrencySpacing(r) {
+			b.WriteString("\u00a0")
+		}
 	}
-	b.WriteString(suffix)
+	b.WriteString(expandAffix(suffix, symbol, loc.minus))
 	return b.String()
+}
+
+// currencyPlaceholder marks the position of the currency symbol in the
+// affixes of a localePattern
+const currencyPlaceholder = "¤"
+
+// needsCurrencySpacing reports whether the edge character of a currency
+// symbol has to be set off from an adjacent digit by a no-break space.
+// This is CLDR's currencyMatch set [[:^S:]&[:^Z:]], everything that is
+// neither a symbol nor a separator: letters as in "CHF", but also the
+// "." of "kr." and the directional mark closing "ر.س.\u200f". The
+// generator verifies that no locale in the tables deviates from the rule
+func needsCurrencySpacing(r rune) bool {
+	return !unicode.IsSymbol(r) && !unicode.In(r, unicode.Z)
 }
 
 // formatDigits renders the absolute decimal value of v — an integer in
@@ -183,7 +208,7 @@ func groupDigits(digits, sep string, prim, sec uint8) string {
 // so that a symbol containing "-" is never re-substituted
 func expandAffix(affix, symbol, minus string) string {
 	affix = strings.ReplaceAll(affix, "-", minus)
-	return strings.ReplaceAll(affix, "¤", symbol)
+	return strings.ReplaceAll(affix, currencyPlaceholder, symbol)
 }
 
 // flatLocale is one locale's number-formatting data with the parent
