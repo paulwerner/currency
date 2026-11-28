@@ -36,6 +36,11 @@ jobs:
       - name: Test
         run: go test -race -coverprofile=coverage.out ./...
 
+      # amounts are int-sized; the overflow checks and their tests have
+      # to hold for 32-bit ints as well (the race detector needs 64 bits)
+      - name: Test (32-bit)
+        run: GOARCH=386 go test ./...
+
       - name: Verify go.mod is tidy
         run: |
           go mod tidy
