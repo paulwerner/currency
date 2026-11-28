@@ -47,18 +47,20 @@ type currencySymbol struct {
 	code, symbol string
 }
 
-// localeData holds the latn number-formatting data of one locale as a
+// localeData holds the latn currency-formatting data of one locale as a
 // sparse overlay over its parent locale: a zero-valued field ("" or 0)
-// means the value is inherited from the parent chain. parent is the index
-// of the parent locale in the locales table; the root locale is stored at
-// index 0 and is its own parent. standard and accounting are 1-based
-// indices into localePatterns (0 = inherited). symbols lists only the
-// currency symbols this locale overrides, sorted by currency code.
+// means the value is inherited from the parent chain. decimal and group
+// are the separators for currency amounts, i.e. CLDR's currencyDecimal and
+// currencyGroup where a locale defines them (de-AT, fr-CH). parent is the
+// index of the parent locale in the locales table; the root locale is
+// stored at index 0 and is its own parent. standard and accounting are
+// 1-based indices into localePatterns (0 = inherited). symbols lists only
+// the currency symbols this locale overrides, sorted by currency code.
 type localeData struct {
 	name    string // canonical BCP 47 tag, e.g. "de-CH"
 	parent  uint16
-	decimal string // decimal separator
-	group   string // integer digit group separator
+	decimal string // decimal separator for currency amounts
+	group   string // integer digit group separator for currency amounts
 	minus   string // minus sign
 
 	standard   uint16

@@ -95,6 +95,11 @@ func (b *builder) genCurrencies(w *gen.Writer, db *cldr.SupplementalData) {
 	fmt.Fprintln(w, "const (")
 	for _, c := range constants {
 		idx := sort.SearchStrings(currencies, c)
+		if idx == len(currencies) || currencies[idx] != c {
+			// the insertion point of a missing code is some other
+			// currency's index: never emit it as a constant
+			log.Fatalf("error currency constant %s is not a CLDR currency", c)
+		}
 		fmt.Fprintf(w, "\t%s = %d\n", strings.ToLower(c), idx)
 	}
 	fmt.Fprint(w, ")")
@@ -107,7 +112,13 @@ func (b *builder) genCurrencies(w *gen.Writer, db *cldr.SupplementalData) {
 		standard := getRoundingIndex(info.Digits, info.Rounding, 0)
 		cash := getRoundingIndex(info.CashDigits, info.CashRounding, standard)
 
+		// entries still are bare 3-letter codes at this point; an info
+		// element for an unlisted or repeated code must not attach its
+		// rounding data to a neighbouring currency or misalign the table
 		idx := sort.SearchStrings(currencies, info.Iso4217)
+		if idx == len(currencies) || currencies[idx] != info.Iso4217 {
+			log.Fatalf("error fractions info for %q: unknown or duplicate currency", info.Iso4217)
+		}
 		currencies[idx] += mkCurrencyInfo(standard, cash)
 	}
 

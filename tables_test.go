@@ -175,8 +175,9 @@ func TestLocales_ResolvedData(t *testing.T) {
 			primGroup: 3, secGroup: 2,
 		}, enAcct},
 		{"de", ",", ".", "-", deStd, deStd},
-		// de-AT overrides the group separator and the pattern, keeps ","
-		{"de-AT", ",", "\u00a0", "-", rootStd, deStd},
+		// de-AT overrides the pattern. Its general group separator is a
+		// no-break space, but currency amounts use currencyGroup "."
+		{"de-AT", ",", ".", "-", rootStd, deStd},
 		// de-CH uses "." and apostrophe grouping and its own pattern
 		{"de-CH", ".", "’", "-", localePattern{
 			posPrefix: "¤\u00a0", negPrefix: "¤-",
@@ -184,8 +185,9 @@ func TestLocales_ResolvedData(t *testing.T) {
 		}, deStd},
 		// fr wraps negative accounting amounts in parentheses
 		{"fr", ",", "\u202f", "-", deStd, frAcct},
-		// fr-CH stores no diffs at all and fully inherits from fr
-		{"fr-CH", ",", "\u202f", "-", deStd, frAcct},
+		// fr-CH inherits from fr, except that currency amounts use
+		// currencyDecimal "." instead of the general decimal ","
+		{"fr-CH", ".", "\u202f", "-", deStd, frAcct},
 		// sv uses U+2212 as minus sign and no-break-space grouping
 		{"sv", ",", "\u00a0", "−", deStd, deStd},
 		// nb inherits its symbols from "no" (flattened at generation time)
